@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
@@ -21,6 +21,21 @@ namespace WebView2Test
 
         private AppSettings _appSettings;
         private WebViewSettings _webViewSettings;
+
+        /// <summary>WebView2 默认桌面 UA，切回 PC 模式时用于还原。</summary>
+        private string _defaultUserAgent = string.Empty;
+
+        /// <summary>移动端特征伪装脚本 id，切回 PC 模式时移除。</summary>
+        private string? _mobileScriptId;
+
+        /// <summary>是否已挂上移动端 Client Hints 请求头覆写。</summary>
+        private bool _mobileHeaderOverrideEnabled;
+
+        /// <summary>移动端 UA 对应的 Chrome 主版本，用于生成 Sec-CH-UA。</summary>
+        private string _mobileChromeMajor = "131";
+
+        /// <summary>当前客户端形态（PC / Mobile）。</summary>
+        private string _clientPlatform = UserAgentHelper.Pc;
 
         private NavigationToolWindow? _navTool;
 
@@ -130,22 +145,193 @@ namespace WebView2Test
         private async Task InitWebViewAsync()
         {
             await webView.EnsureCoreWebView2Async(null);
+
+            var core = webView.CoreWebView2;
+
             if (!_webViewSettings.DevelopmentMode)
             {
-                webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
-                webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-                webView.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled = false;
+                core.Settings.AreDevToolsEnabled = false;
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             }
 
-            webView.CoreWebView2.AddHostObjectToScript("FileApi", new FileApi());
+            // 先记下默认桌面 UA，供运行时切换 PC / 移动时还原
+            _defaultUserAgent = core.Settings.UserAgent;
+            _clientPlatform = UserAgentHelper.NormalizePlatform(_webViewSettings.Platform);
+
+            var initialUserAgent = UserAgentHelper.Resolve(_webViewSettings, _defaultUserAgent);
+            if (initialUserAgent is not null)
+            {
+                core.Settings.UserAgent = initialUserAgent;
+            }
+
+            if (UserAgentHelper.IsMobile(_clientPlatform))
+            {
+                // 注入脚本里的 UA 必须与请求头保持一致
+                await EnableMobileEmulationAsync(
+                    core,
+                    initialUserAgent ?? UserAgentHelper.BuildMobile(_defaultUserAgent));
+            }
+
+            core.AddHostObjectToScript("FileApi", new FileApi());
 
             // 站点图标变化时同步到窗口 / 任务栏
-            webView.CoreWebView2.FaviconChanged += CoreWebView2_FaviconChanged;
+            core.FaviconChanged += CoreWebView2_FaviconChanged;
             // 兜底：新页面没有 favicon 或未触发变化事件时，导航完成后同步（页面无图标则回落默认图标）
-            webView.CoreWebView2.NavigationStarting += CoreWebView2_NavigationStarting;
-            webView.CoreWebView2.NavigationCompleted += CoreWebView2_NavigationCompleted;
+            core.NavigationStarting += CoreWebView2_NavigationStarting;
+            core.NavigationCompleted += CoreWebView2_NavigationCompleted;
 
-            webView.CoreWebView2.Navigate(_webViewSettings.Domain);
+            core.Navigate(_webViewSettings.Domain);
+        }
+
+        // ===== PC / 移动端切换 =====
+
+        /// <summary>当前客户端形态（PC / Mobile）。</summary>
+        public string ClientPlatform => _clientPlatform;
+
+        /// <summary>
+        /// 切换客户端形态（开发模式联调用）。切换后重新加载页面，
+        /// 使新 UA 与特征伪装生效。
+        /// </summary>
+        public async Task<string> SetClientPlatformAsync(string platform)
+        {
+            var core = webView.CoreWebView2;
+            if (core is null)
+            {
+                return _clientPlatform;
+            }
+
+            platform = UserAgentHelper.NormalizePlatform(platform);
+
+            if (UserAgentHelper.IsMobile(platform))
+            {
+                var mobileUserAgent = UserAgentHelper.BuildMobile(_defaultUserAgent);
+                core.Settings.UserAgent = mobileUserAgent;
+                await EnableMobileEmulationAsync(core, mobileUserAgent);
+            }
+            else
+            {
+                core.Settings.UserAgent = _defaultUserAgent;
+                DisableMobileEmulation(core);
+            }
+
+            _clientPlatform = platform;
+            core.Reload();
+            return _clientPlatform;
+        }
+
+        /// <summary>在 PC / 移动之间切换。</summary>
+        public Task<string> ToggleClientPlatformAsync()
+        {
+            var next = UserAgentHelper.IsMobile(_clientPlatform)
+                ? UserAgentHelper.Pc
+                : UserAgentHelper.Mobile;
+
+            return SetClientPlatformAsync(next);
+        }
+
+        private async Task EnableMobileEmulationAsync(CoreWebView2 core, string userAgent)
+        {
+            await AddMobileEmulationScriptAsync(core, userAgent);
+            AddMobileHeaderOverride(core, userAgent);
+        }
+
+        /// <summary>
+        /// 在文档创建阶段注入移动端特征脚本。
+        /// 脚本里的 UA 必须和请求头 / Settings.UserAgent 保持一致。
+        /// </summary>
+        private async Task AddMobileEmulationScriptAsync(CoreWebView2 core, string userAgent)
+        {
+            if (_mobileScriptId is not null)
+            {
+                return;
+            }
+
+            var script = MobileEmulationScript.Build(userAgent);
+
+            _mobileScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
+        }
+
+        private void DisableMobileEmulation(CoreWebView2 core)
+        {
+            RemoveMobileEmulationScript(core);
+            RemoveMobileHeaderOverride(core);
+        }
+
+        private void RemoveMobileEmulationScript(CoreWebView2 core)
+        {
+            if (_mobileScriptId is null)
+            {
+                return;
+            }
+
+            core.RemoveScriptToExecuteOnDocumentCreated(_mobileScriptId);
+            _mobileScriptId = null;
+        }
+
+        // ===== 移动端 Client Hints 请求头覆写 =====
+
+        /// <summary>
+        /// 只改 UA 时，浏览器自动附加的 Client Hints（Sec-CH-UA-Mobile / Sec-CH-UA-Platform）
+        /// 仍然报告桌面端，按 UA-CH 判断的服务端会继续返回 PC 页面。这里统一改成移动端。
+        /// </summary>
+        private void AddMobileHeaderOverride(CoreWebView2 core, string userAgent)
+        {
+            _mobileChromeMajor = UserAgentHelper.ChromeVersion(userAgent).Split('.')[0];
+
+            if (_mobileHeaderOverrideEnabled)
+            {
+                return;
+            }
+
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += CoreWebView2_WebResourceRequested;
+            _mobileHeaderOverrideEnabled = true;
+        }
+
+        private void RemoveMobileHeaderOverride(CoreWebView2 core)
+        {
+            if (!_mobileHeaderOverrideEnabled)
+            {
+                return;
+            }
+
+            core.WebResourceRequested -= CoreWebView2_WebResourceRequested;
+            core.RemoveWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            _mobileHeaderOverrideEnabled = false;
+        }
+
+        private void CoreWebView2_WebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            if (!e.Request.Uri.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var headers = e.Request.Headers;
+            var major = _mobileChromeMajor;
+
+            headers.SetHeader("Sec-CH-UA",
+                $"\"Chromium\";v=\"{major}\", \"Not_A Brand\";v=\"24\", \"Google Chrome\";v=\"{major}\"");
+            headers.SetHeader("Sec-CH-UA-Mobile", "?1");
+            headers.SetHeader("Sec-CH-UA-Platform", "\"Android\"");
+
+            // 高熵提示只有站点显式声明 Accept-CH 时才会出现，仅在其存在时保持一致
+            SetHeaderIfPresent(headers, "Sec-CH-UA-Platform-Version", "\"14.0.0\"");
+            SetHeaderIfPresent(headers, "Sec-CH-UA-Model", "\"Pixel 8\"");
+            SetHeaderIfPresent(headers, "Sec-CH-UA-Arch", "\"\"");
+            SetHeaderIfPresent(headers, "Sec-CH-UA-Bitness", "\"\"");
+        }
+
+        private static void SetHeaderIfPresent(
+            CoreWebView2HttpRequestHeaders headers,
+            string name,
+            string value)
+        {
+            if (headers.Contains(name))
+            {
+                headers.SetHeader(name, value);
+            }
         }
 
         private void CoreWebView2_NavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)

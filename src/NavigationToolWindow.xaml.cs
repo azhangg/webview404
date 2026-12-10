@@ -45,6 +45,7 @@ namespace WebView2Test
             btnForward.Click += BtnForward_Click;
             btnRefresh.Click += BtnRefresh_Click;
             btnGo.Click += BtnGo_Click;
+            btnPlatform.Click += BtnPlatform_Click;
 
             owner.LocationChanged += Owner_LocationOrSizeChanged;
             owner.SizeChanged += Owner_LocationOrSizeChanged;
@@ -65,6 +66,7 @@ namespace WebView2Test
         {
             UpdatePosition();
             UpdateNavState();
+            UpdatePlatformButton();
             UpdateFullScreenUiState();
         }
 
@@ -176,6 +178,23 @@ namespace WebView2Test
         private void BtnGo_Click(object? sender, RoutedEventArgs e)
         {
             NavigateTo(txtUrl.Text);
+        }
+
+        private async void BtnPlatform_Click(object? sender, RoutedEventArgs e)
+        {
+            await _owner.ToggleClientPlatformAsync();
+            UpdatePlatformButton();
+        }
+
+        /// <summary>按钮显示当前端，点击切到另一端。</summary>
+        private void UpdatePlatformButton()
+        {
+            var isMobile = UserAgentHelper.IsMobile(_owner.ClientPlatform);
+
+            btnPlatform.Content = isMobile ? "移动" : "PC";
+            btnPlatform.ToolTip = isMobile
+                ? "当前为移动端 UA，点击切换为 PC 端"
+                : "当前为 PC 端 UA，点击切换为移动端";
         }
 
         private void TxtUrl_KeyDown(object? sender, System.Windows.Input.KeyEventArgs e)
