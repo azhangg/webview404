@@ -20,6 +20,27 @@ namespace WebView2Test.Helpers
         /// <summary>鼠标穿透：点击落到下面的窗口上。</summary>
         private const int WS_EX_TRANSPARENT = 0x00000020;
 
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_FRAMECHANGED = 0x0020;
+
+        /// <summary>
+        /// 让 WindowStyle / ResizeMode 的改动立即生效（重算非客户区），
+        /// 避免无边框切换后残留旧边框或尺寸偏移。
+        /// </summary>
+        public static void RefreshFrame(Window window)
+        {
+            var handle = new WindowInteropHelper(window).Handle;
+            if (handle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        }
+
         /// <summary>
         /// 让窗口不抢焦点、不进 Alt+Tab，用于悬浮球这类"点击但不该成为活动窗口"的窗口。
         /// </summary>
@@ -80,5 +101,9 @@ namespace WebView2Test.Helpers
 
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr", SetLastError = true)]
         private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
+            int x, int y, int cx, int cy, uint flags);
     }
 }

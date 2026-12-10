@@ -59,6 +59,13 @@ namespace WebView2Test
         /// <summary>任务栏 / 标题栏图标句柄，窗口关闭时统一释放。</summary>
         private readonly List<IntPtr> _iconHandles = new();
 
+        /// <summary>是否处于无边框模式（F9 切换，同时隐藏导航栏）。</summary>
+        private bool _isBorderHidden;
+
+        private WindowState _prevWindowState;
+        private WindowStyle _prevWindowStyle;
+        private ResizeMode _prevResizeMode;
+
         public MainWindow()
         {
             _appSettings = ConfigHelper.GetSetting<AppSettings>();
@@ -105,6 +112,12 @@ namespace WebView2Test
             {
                 _navTool = new NavigationToolWindow(this, webView);
                 _navTool.Show();
+
+                // F9 在导航栏创建前就按过的话，补上隐藏状态（必须放在 Show 之后，否则会被 Show 覆盖）
+                if (_isBorderHidden)
+                {
+                    _navTool.SetHiddenByUser(true);
+                }
             }
         }
 
@@ -397,6 +410,10 @@ namespace WebView2Test
                     ToggleFullScreen();
                     return true;
 
+                case Key.F9:
+                    ToggleBorderlessMode();
+                    return true;
+
                 case Key.Escape when _fullScreen.IsFullScreen:
                     BeginEscHold();
                     return true;
@@ -427,6 +444,77 @@ namespace WebView2Test
             {
                 EndEscHold();
             }
+        }
+
+        // ===== F9 无边框 + 隐藏导航栏 =====
+
+        /// <summary>
+        /// 切换无边框模式：隐藏窗口边框并隐藏导航栏 / 悬浮球。
+        /// 全屏状态下只切换导航栏，不动全屏与边框状态。
+        /// </summary>
+        private void ToggleBorderlessMode()
+        {
+            // 最小化时不做处理，避免改样式把窗口弹回来
+            if (WindowState == WindowState.Minimized)
+            {
+                return;
+            }
+
+            if (_fullScreen.IsFullScreen)
+            {
+                _navTool?.SetHiddenByUser(!(_navTool.IsHiddenByUser));
+                return;
+            }
+
+            if (_isBorderHidden)
+            {
+                ExitBorderless();
+            }
+            else
+            {
+                EnterBorderless();
+            }
+        }
+
+        private void EnterBorderless()
+        {
+            _prevWindowState = WindowState;
+            _prevWindowStyle = WindowStyle;
+            _prevResizeMode = ResizeMode;
+
+            // 先回到普通状态，避免最大化状态下改样式导致位置偏移
+            WindowState = WindowState.Normal;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            _isBorderHidden = true;
+
+            if (_prevWindowState == WindowState.Maximized)
+            {
+                WindowState = WindowState.Maximized;
+            }
+
+            // 重算非客户区，避免残留旧边框
+            WindowStyleHelper.RefreshFrame(this);
+
+            _navTool?.SetHiddenByUser(true);
+        }
+
+        private void ExitBorderless()
+        {
+            WindowStyle = _prevWindowStyle;
+            ResizeMode = _prevResizeMode;
+            _isBorderHidden = false;
+
+            // 还原成普通状态再恢复最大化，让系统按新边框样式重算窗口区域
+            WindowState = WindowState.Normal;
+            if (_prevWindowState == WindowState.Maximized)
+            {
+                WindowState = WindowState.Maximized;
+            }
+
+            WindowStyleHelper.RefreshFrame(this);
+
+            _navTool?.SetHiddenByUser(false);
         }
 
         private void ToggleFullScreen()

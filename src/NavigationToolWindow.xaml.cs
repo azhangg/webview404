@@ -23,6 +23,9 @@ namespace WebView2Test
         private bool _isInFullScreenMode;
         private bool _isDraggingFloatingBall;
         private bool _suppressFloatingBallClick;
+
+        /// <summary>被宿主快捷键（F9）手动隐藏，优先级高于全屏自动显隐。</summary>
+        private bool _hiddenByUser;
         private Window? _floatingBallWindow;
         private Button? _floatingBallButton;
         private Border? _floatingBallIndicator;
@@ -67,6 +70,43 @@ namespace WebView2Test
             UpdatePosition();
             UpdateNavState();
             UpdatePlatformButton();
+            UpdateFullScreenUiState();
+        }
+
+        /// <summary>是否已被宿主快捷键手动隐藏。</summary>
+        public bool IsHiddenByUser => _hiddenByUser;
+
+        /// <summary>
+        /// 宿主快捷键（F9）控制导航栏显隐：隐藏时连同悬浮球一起收起，
+        /// 并且在全屏 / 窗口状态变化时不再自动弹出。
+        /// </summary>
+        public void SetHiddenByUser(bool hidden)
+        {
+            if (_hiddenByUser == hidden)
+            {
+                return;
+            }
+
+            _hiddenByUser = hidden;
+
+            if (hidden)
+            {
+                HideFloatingBall();
+
+                if (IsVisible)
+                {
+                    Hide();
+                }
+
+                return;
+            }
+
+            // 主窗口最小化时保持隐藏，等恢复时由 Owner_StateChanged 重新走显示逻辑
+            if (_owner.WindowState == WindowState.Minimized)
+            {
+                return;
+            }
+
             UpdateFullScreenUiState();
         }
 
@@ -299,6 +339,19 @@ namespace WebView2Test
 
         private void UpdateFullScreenUiState()
         {
+            // 宿主快捷键隐藏导航栏时，全屏 / 窗口状态变化都不再自动弹回
+            if (_hiddenByUser)
+            {
+                HideFloatingBall();
+
+                if (IsVisible)
+                {
+                    Hide();
+                }
+
+                return;
+            }
+
             _isInFullScreenMode = IsInFullScreenMode();
 
             if (_isInFullScreenMode)
