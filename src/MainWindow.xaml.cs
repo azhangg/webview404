@@ -148,6 +148,9 @@ namespace WebView2Test
 
             var core = webView.CoreWebView2;
 
+            // 隐藏左下角链接地址预览（status bar）
+            core.Settings.IsStatusBarEnabled = false;
+
             if (!_webViewSettings.DevelopmentMode)
             {
                 core.Settings.AreDevToolsEnabled = false;
