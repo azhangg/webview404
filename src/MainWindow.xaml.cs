@@ -47,6 +47,7 @@ namespace WebView2Test
         private readonly Stopwatch _escHoldWatch = new();
 
         private KeyboardInputHook? _keyboardHook;
+        private MouseInputHook? _mouseHook;
         private EscHintWindow? _escHintWindow;
         private bool _isEscHeld;
 
@@ -102,12 +103,15 @@ namespace WebView2Test
             _escHintWindow = null;
             _keyboardHook?.Dispose();
             _keyboardHook = null;
+            _mouseHook?.Dispose();
+            _mouseHook = null;
             WindowIconHelper.ReleaseAll(_iconHandles);
         }
 
         private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
             InstallKeyboardHook();
+            InstallMouseHook();
 
             await InitWebViewAsync();
 
@@ -473,6 +477,69 @@ namespace WebView2Test
             PreviewKeyUp += MainWindow_PreviewKeyUp;
         }
 
+        /// <summary>
+        /// 安装低级鼠标钩子。触摸模拟开启后 Chromium 会把侧键当触摸处理，
+        /// 这里接管 XBUTTON1 / XBUTTON2 并转发为后退 / 前进。
+        /// </summary>
+        private void InstallMouseHook()
+        {
+            var hook = new MouseInputHook
+            {
+                XButtonFilter = HandleXButton
+            };
+
+            if (hook.TryInstall())
+            {
+                _mouseHook = hook;
+                return;
+            }
+
+            hook.Dispose();
+        }
+
+        /// <summary>
+        /// 鼠标侧键：返回 true 表示吞掉。仅触摸模拟开启（移动端）时接管，
+        /// PC 模式保持 Chromium 原生行为。按下只吞掉不导航，抬起才执行一次，
+        /// 避免按住期间连续后退两页。
+        /// </summary>
+        private bool HandleXButton(bool isForward, bool isDown)
+        {
+            if (!_touchEmulationEnabled)
+            {
+                return false;
+            }
+
+            if (isDown)
+            {
+                // 吞掉按下事件，避免 Chromium 再走触摸路径；导航留给抬起
+                return true;
+            }
+
+            var core = webView.CoreWebView2;
+            if (core is null)
+            {
+                return false;
+            }
+
+            if (isForward ? core.CanGoForward : core.CanGoBack)
+            {
+                // 不在钩子回调里直接导航，避免阻塞低级钩子
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (isForward)
+                    {
+                        core.GoForward();
+                    }
+                    else
+                    {
+                        core.GoBack();
+                    }
+                });
+            }
+
+            return true;
+        }
+
         private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
         {
             if (HandleHotkeyDown(e.Key))
@@ -691,6 +758,7 @@ namespace WebView2Test
 
         private async void CoreWebView2_NavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
         {
+
             // 移动端导航后补一次触摸模拟，防止跨文档导航后模拟被重置
             if (UserAgentHelper.IsMobile(_clientPlatform))
             {
