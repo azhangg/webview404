@@ -196,6 +196,8 @@ namespace WebView2Test
             // 兜底：新页面没有 favicon 或未触发变化事件时，导航完成后同步（页面无图标则回落默认图标）
             core.NavigationStarting += CoreWebView2_NavigationStarting;
             core.NavigationCompleted += CoreWebView2_NavigationCompleted;
+            // 拦截页面新开窗口（target=_blank / window.open），改为在当前 WebView 内导航
+            core.NewWindowRequested += CoreWebView2_NewWindowRequested;
 
             core.Navigate(_webViewSettings.Domain);
         }
@@ -354,6 +356,25 @@ namespace WebView2Test
         {
             // 每次导航重新开始，允许本次导航再同步一次图标
             _iconAppliedForNavigation = false;
+        }
+
+        /// <summary>
+        /// 拦截页面新开窗口（target=_blank / window.open），改为在当前 WebView 内导航，
+        /// 避免弹出独立的 WebView2 窗口。
+        /// </summary>
+        private void CoreWebView2_NewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+        {
+            e.Handled = true;
+
+            var uri = e.Uri;
+            if (string.IsNullOrEmpty(uri) ||
+                uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase))
+            {
+                // 无地址的 window.open（about:blank）保持当前页面不动
+                return;
+            }
+
+            webView.CoreWebView2.Navigate(uri);
         }
 
         // ===== F11 全屏 / 长按 ESC 3 秒退出 =====
