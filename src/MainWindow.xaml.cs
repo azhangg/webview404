@@ -31,6 +31,9 @@ namespace WebView2Test
         /// <summary>是否已挂上移动端 Client Hints 请求头覆写。</summary>
         private bool _mobileHeaderOverrideEnabled;
 
+        /// <summary>是否已开启触摸模拟（鼠标拖动转成 touch 事件）。</summary>
+        private bool _touchEmulationEnabled;
+
         /// <summary>移动端 UA 对应的 Chrome 主版本，用于生成 Sec-CH-UA。</summary>
         private string _mobileChromeMajor = "131";
 
@@ -252,6 +255,7 @@ namespace WebView2Test
         {
             await AddMobileEmulationScriptAsync(core, userAgent);
             AddMobileHeaderOverride(core, userAgent);
+            await EnableTouchEmulationAsync(core);
         }
 
         /// <summary>
@@ -274,6 +278,7 @@ namespace WebView2Test
         {
             RemoveMobileEmulationScript(core);
             RemoveMobileHeaderOverride(core);
+            _ = DisableTouchEmulationAsync(core);
         }
 
         private void RemoveMobileEmulationScript(CoreWebView2 core)
@@ -285,6 +290,71 @@ namespace WebView2Test
 
             core.RemoveScriptToExecuteOnDocumentCreated(_mobileScriptId);
             _mobileScriptId = null;
+        }
+
+        // ===== 移动端触摸模拟 =====
+
+        /// <summary>
+        /// 开启触摸模拟：把鼠标拖动转换成 touch 事件，移动站点才能按触摸逻辑滚动和交互。
+        /// 通过 DevTools Protocol 实现（等价于 Chrome DevTools 的设备模式）。
+        /// </summary>
+        private async Task EnableTouchEmulationAsync(CoreWebView2 core)
+        {
+            if (_touchEmulationEnabled)
+            {
+                return;
+            }
+
+            await ApplyTouchEmulationAsync(core);
+        }
+
+        /// <summary>
+        /// 实际下发触摸模拟设置。导航后补一次可防止模拟被重置；
+        /// 重复下发是幂等的，失败只降级为普通鼠标行为。
+        /// </summary>
+        private async Task ApplyTouchEmulationAsync(CoreWebView2 core)
+        {
+            try
+            {
+                await core.CallDevToolsProtocolMethodAsync(
+                    "Emulation.setTouchEmulationEnabled",
+                    """{"enabled":true,"maxTouchPoints":5}""");
+
+                await core.CallDevToolsProtocolMethodAsync(
+                    "Emulation.setEmitTouchEventsForMouse",
+                    """{"enabled":true,"configuration":"mobile"}""");
+
+                _touchEmulationEnabled = true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"开启触摸模拟失败：{ex.Message}");
+            }
+        }
+
+        private async Task DisableTouchEmulationAsync(CoreWebView2 core)
+        {
+            if (!_touchEmulationEnabled)
+            {
+                return;
+            }
+
+            _touchEmulationEnabled = false;
+
+            try
+            {
+                await core.CallDevToolsProtocolMethodAsync(
+                    "Emulation.setEmitTouchEventsForMouse",
+                    """{"enabled":false}""");
+
+                await core.CallDevToolsProtocolMethodAsync(
+                    "Emulation.setTouchEmulationEnabled",
+                    """{"enabled":false}""");
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"关闭触摸模拟失败：{ex.Message}");
+            }
         }
 
         // ===== 移动端 Client Hints 请求头覆写 =====
@@ -621,6 +691,16 @@ namespace WebView2Test
 
         private async void CoreWebView2_NavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
         {
+            // 移动端导航后补一次触摸模拟，防止跨文档导航后模拟被重置
+            if (UserAgentHelper.IsMobile(_clientPlatform))
+            {
+                var core = webView.CoreWebView2;
+                if (core is not null)
+                {
+                    await ApplyTouchEmulationAsync(core);
+                }
+            }
+
             if (_iconAppliedForNavigation)
             {
                 return;
